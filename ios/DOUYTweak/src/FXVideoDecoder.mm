@@ -116,7 +116,7 @@ static BOOL FXAnnexBHasIdr(NSData *annexB)
 {
     const uint8_t *bytes = (const uint8_t *)annexB.bytes;
     NSUInteger length = annexB.length;
-    for (NSUInteger i = 0; i + 4 < length; i++)
+    for (NSUInteger i = 0; i + 3 < length; i++)
     {
         NSUInteger offset = NSNotFound;
         if (bytes[i] == 0 && bytes[i + 1] == 0 && bytes[i + 2] == 1)
@@ -306,9 +306,13 @@ static BOOL FXAnnexBHasIdr(NSData *annexB)
         return;
     }
 
-    if (self.needsKeyframe && !keyframe && !FXAnnexBHasIdr(annexB))
+    if (self.needsKeyframe && !keyframe)
     {
-        return;
+        keyframe = FXAnnexBHasIdr(annexB);
+        if (!keyframe)
+        {
+            return;
+        }
     }
 
     NSData *avcc = FXAnnexBToAVCC(annexB);

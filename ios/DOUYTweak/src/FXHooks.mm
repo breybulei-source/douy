@@ -132,10 +132,10 @@ static BOOL FXRotatePlaneFast(const uint8_t *src, size_t srcStride, size_t srcW,
 
     if (rot == 90)
     {
-        return vImageRotate90_Planar8(&s, &d, kRotate90DegreesClockwise, NULL, kvImageNoFlags) == kvImageNoError;
+        return vImageRotate90_Planar8(&s, &d, kRotate90DegreesClockwise, 0, kvImageNoFlags) == kvImageNoError;
     }
 
-    return vImageRotate90_Planar8(&s, &d, kRotate270DegreesClockwise, NULL, kvImageNoFlags) == kvImageNoError;
+    return vImageRotate90_Planar8(&s, &d, kRotate270DegreesClockwise, 0, kvImageNoFlags) == kvImageNoError;
 }
 
 static void FXConvertPlane(const uint8_t *src, size_t srcStride, size_t srcW, size_t srcH,
