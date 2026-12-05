@@ -491,18 +491,15 @@ static NSData *FXSignWithDeviceKey(SecKeyRef key, NSData *data)
         {
             NSLog(@"[DOUY] 设备登记失败: %@", message);
         }
-        [self restoreCachedLicense];
+        [self restoreSession];
         [self refreshNowWithCompletion:nil];
         [self startAutoRefresh];
     }];
 }
 
-- (void)restoreCachedLicense
+- (void)restoreSession
 {
     NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
-    NSString *payload = [defaults stringForKey:kFXDefaultsLicensePayload];
-    NSString *signature = [defaults stringForKey:kFXDefaultsLicenseSig];
-    int64_t expiry = [defaults integerForKey:kFXDefaultsLicenseExpiry];
     NSString *token = [[NSString alloc] initWithData:FXKeychainGet(kFXDefaultsSession) encoding:NSUTF8StringEncoding];
 
     if (token.length > 0)
@@ -512,16 +509,6 @@ static NSData *FXSignWithDeviceKey(SecKeyRef key, NSData *data)
         self.accountName = [defaults stringForKey:kFXDefaultsAccount] ?: @"";
     }
 
-    if (payload.length > 0 && signature.length > 0)
-    {
-        BOOL valid = [self verifyServerSignature:signature forPayload:payload];
-        if (valid && expiry > FXNowMs())
-        {
-            self.state = FXLicenseStateActive;
-            self.licenseExpiryMs = expiry;
-            self.statusText = @"授权有效";
-        }
-    }
 }
 
 // ---------------------------------------------------------------- HTTP + 签名
@@ -786,7 +773,7 @@ static NSData *FXSignWithDeviceKey(SecKeyRef key, NSData *data)
 
 - (BOOL)isAuthorized
 {
-    if (_state != FXLicenseStateActive)
+    if (!self.loggedIn || self.state != FXLicenseStateActive)
     {
         return NO;
     }
@@ -906,6 +893,7 @@ static NSData *FXSignWithDeviceKey(SecKeyRef key, NSData *data)
         return;
     }
 
+    NSString *session = [_sessionToken copy];
     NSString *moduleHash = FXModuleTextSHA256();
     NSMutableDictionary *body = [@{ @"device_id" : self.deviceIdentifier ?: @"" } mutableCopy];
     if (moduleHash.length > 0)
@@ -914,6 +902,11 @@ static NSData *FXSignWithDeviceKey(SecKeyRef key, NSData *data)
     }
 
     [self performPath:@"/api/ios/plugin/account/status" method:@"POST" body:body completion:^(NSDictionary *json, NSString *error) {
+        if (![self->_sessionToken isEqualToString:session])
+        {
+            if (completion) completion(NO, @"登录状态已变更");
+            return;
+        }
         if (json == nil)
         {
             if (self.state == FXLicenseStateUnknown)

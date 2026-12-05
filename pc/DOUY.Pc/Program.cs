@@ -31,13 +31,13 @@ internal static class Program
             {
                 case "serve":
                 case "headless":
-                    return Headless(args);
+                    return RequireSavedLicense() ? Headless(args) : 3;
                 case "list":
                     return ListDevices();
                 case "douyin-test":
-                    return DouyinTest(args);
+                    return RequireSavedLicense() ? DouyinTest(args) : 3;
                 case "usb-probe":
-                    return UsbProbe(args);
+                    return RequireSavedLicense() ? UsbProbe(args) : 3;
                 case "gui":
                 case "":
                     // 界面初始化失败不该直接要命（某些环境下 .NET 会在临时目录建文件）
@@ -51,6 +51,10 @@ internal static class Program
                     }
 
                     // 便携包约定：DOUY 与 OBS 同级，启动 DOUY 时顺带唤醒 OBS
+                    using (var login = new PcLoginForm())
+                    {
+                        if (login.ShowDialog() != DialogResult.OK) return 0;
+                    }
                     ObsBootstrap.TryLaunch();
                     RunGui();
                     return 0;
@@ -71,6 +75,22 @@ internal static class Program
     /// 跑主窗口。构造/初始化抛异常时绝不能静默退出——用户会看到"OBS 起来了但兜鱼没界面"，
     /// 却没有任何提示。这里把异常显示出来并写进日志。
     /// </summary>
+    private static bool RequireSavedLicense()
+    {
+        try
+        {
+            using var license = new PcLicenseClient();
+            if (license.RestoreAsync(CancellationToken.None).GetAwaiter().GetResult() == true) return true;
+        }
+        catch (Exception ex) when (ex is PcLicenseException or HttpRequestException or OperationCanceledException
+            or System.Text.Json.JsonException or System.Security.Cryptography.CryptographicException)
+        {
+            AppLog.Warn("命令行授权核验失败，请打开兜鱼登录并核对卡密。");
+        }
+        Console.Error.WriteLine("请先打开兜鱼，登录并确认卡密有效。");
+        return false;
+    }
+
     private static void RunGui()
     {
         try

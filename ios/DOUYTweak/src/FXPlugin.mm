@@ -83,6 +83,9 @@ static void FXPluginInitialize(void)
                                 if (![license isAuthorized] && store.mode != FXSourceModeRealCamera)
                                 {
                                     store.mode = FXSourceModeRealCamera;
+                                    [[FXUSBSource shared] stop];
+                                    [[FXRTMPSource shared] stop];
+                                    [[FXFileSource shared] stop];
                                     [store invalidateVideo];
                                     [store resetAudio];
                                     [store setStatus:license.statusText];

@@ -1,4 +1,5 @@
 #import "FXCommon.h"
+#import "FXLicense.h"
 #import <string.h>
 
 @interface FXMediaStore (AudioCopy)
@@ -83,13 +84,13 @@ static void FXTrimLiveAudioLocked(NSMutableData *audio, int64_t *audioPtsMs)
 
 - (BOOL)isReplacingVideo
 {
-    return self.mode != FXSourceModeRealCamera;
+    return self.mode != FXSourceModeRealCamera && [[FXLicense shared] isAuthorized];
 }
 
 - (BOOL)isReplacingAudio
 {
     // 麦克风开关默认是关。关着的时候，不管是不是真实摄像头，都不把手机麦送进直播。
-    return self.micMuted || self.audioReplaceEnabled;
+    return (self.micMuted || self.audioReplaceEnabled) && [[FXLicense shared] isAuthorized];
 }
 
 static BOOL FXCopyRows(const uint8_t *source, size_t sourceStride,
