@@ -1,0 +1,54 @@
+name: build-ios-dylib
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    name: 编译 DOU-V38.5.dylib (arm64 / iOS 14+)
+    runs-on: macos-15   # macos-14 已于 2026-11-02 退役
+    timeout-minutes: 20
+
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 打印工具链
+        run: |
+          xcodebuild -version
+          echo "SDK: $(xcrun --sdk iphoneos --show-sdk-path)"
+          echo "SDK 版本: $(xcrun --sdk iphoneos --show-sdk-version)"
+          sw_vers
+
+      - name: 编译
+        working-directory: ios/DOUYTweak
+        run: |
+          chmod +x scripts/verify.sh
+          set -o pipefail
+          make TARGET=DOU-V38.5.dylib -j"$(sysctl -n hw.ncpu)" 2>&1 | tee build.log
+          test -f DOU-V38.5.dylib
+
+      - name: 校验产物
+        working-directory: ios/DOUYTweak
+        run: |
+          bash scripts/verify.sh DOU-V38.5.dylib
+          test "$(lipo -archs DOU-V38.5.dylib)" = arm64
+          otool -D DOU-V38.5.dylib | grep -Fx "@executable_path/Frameworks/DOU-V38.5.dylib"
+          ls -lh DOU-V38.5.dylib
+          shasum -a 256 DOU-V38.5.dylib
+
+      - name: 归档编译日志（失败时也保留）
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log
+          path: ios/DOUYTweak/build.log
+          if-no-files-found: ignore
+
+      - name: 上传 dylib
+        uses: actions/upload-artifact@v4
+        with:
+          name: DOU-V38.5.dylib
+          path: ios/DOUYTweak/DOU-V38.5.dylib
+          if-no-files-found: error
+          retention-days: 30
