@@ -1,0 +1,33 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net7.0-windows</TargetFramework>
+    <UseWindowsForms>true</UseWindowsForms>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <LangVersion>latest</LangVersion>
+    <AssemblyName>DOUY.Pc</AssemblyName>
+    <RootNamespace>DOUY.Pc</RootNamespace>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <ApplicationIcon>Assets\app.ico</ApplicationIcon>
+    <Version>21.0.0</Version>
+    <Product>兜鱼 DOUY · OBS 手机输出</Product>
+    <Company>DOUY</Company>
+    <Copyright>Copyright © DOUY</Copyright>
+    <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <EnableWindowsTargeting>true</EnableWindowsTargeting>
+    <!-- DPI 感知：不声明的话进程是 DPI-unaware，DeviceDpi 恒 96、窗口被系统当位图拉伸。
+         SystemAware 足够本版；跨屏拖动要 PerMonitorV2（后续再说）。 -->
+    <ApplicationHighDpiMode>SystemAware</ApplicationHighDpiMode>
+    <!-- CI 用较新 SDK 时会提示 net7.0 已 EOL，这里显式关掉 -->
+    <CheckEolTargetFramework>false</CheckEolTargetFramework>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- 界面左上角的品牌 logo（运行时从程序集资源读取） -->
+    <EmbeddedResource Include="Assets\logo.png" LogicalName="DOUY.Pc.Assets.logo.png" />
+  </ItemGroup>
+
+</Project>
