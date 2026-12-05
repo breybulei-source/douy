@@ -51,12 +51,6 @@ typedef NS_ENUM(NSInteger, FXLicenseState) {
 - (BOOL)isAuthorized;
 
 /// 账号
-- (void)registerWithUsername:(NSString *)username
-                    password:(NSString *)password
-                       email:(NSString *)email
-                    referral:(nullable NSString *)referral
-                  completion:(void (^__nullable)(BOOL ok, NSString *message))completion;
-
 - (void)loginWithUsername:(NSString *)username
                  password:(NSString *)password
                completion:(void (^__nullable)(BOOL ok, NSString *message))completion;

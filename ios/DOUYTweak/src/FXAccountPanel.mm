@@ -2,7 +2,7 @@
 //  FXAccountPanel.mm —— 账号与卡包面板
 //
 //  由浮窗按钮弹出（presentViewController:）。职责：
-//    * 未登录：用户名 / 密码 / 邮箱 / 推荐码 → 登录、注册；
+//    * 未登录：使用已有账号和密码登录；
 //    * 已登录：账号与设备信息、授权状态、卡密激活、备用卡包、刷新、退出、检查更新；
 //    * 订阅 FXLicenseDidChangeNotification 自动刷新界面。
 //
@@ -158,8 +158,6 @@ static NSString *FXAPFormatSize(int64_t bytes)
 @property (nonatomic, strong) UIStackView *loginSection;
 @property (nonatomic, strong) FXAPTextField *usernameField;
 @property (nonatomic, strong) FXAPTextField *passwordField;
-@property (nonatomic, strong) FXAPTextField *emailField;
-@property (nonatomic, strong) FXAPTextField *referralField;
 @property (nonatomic, strong) UILabel *loginHintLabel;
 
 @property (nonatomic, strong) UIStackView *accountSection;
@@ -448,20 +446,11 @@ static NSString *FXAPFormatSize(int64_t bytes)
     self.passwordField = [self makeFieldWithPlaceholder:@"密码" secure:YES];
     self.passwordField.textContentType = UITextContentTypePassword;
 
-    self.emailField = [self makeFieldWithPlaceholder:@"邮箱（注册时填写）" secure:NO];
-    self.emailField.keyboardType = UIKeyboardTypeEmailAddress;
-    self.emailField.textContentType = UITextContentTypeEmailAddress;
-
-    self.referralField = [self makeFieldWithPlaceholder:@"推荐码（可选）" secure:NO];
-
     [section addArrangedSubview:self.usernameField];
     [section addArrangedSubview:self.passwordField];
-    [section addArrangedSubview:self.emailField];
-    [section addArrangedSubview:self.referralField];
 
     UIStackView *row = [self buttonRow];
     [row addArrangedSubview:[self buttonWithTitle:@"登录" action:@selector(loginTapped) primary:YES]];
-    [row addArrangedSubview:[self buttonWithTitle:@"创建账号" action:@selector(registerTapped) primary:NO]];
     [section addArrangedSubview:row];
 
     self.loginHintLabel = [self hintLabel];
@@ -1044,56 +1033,6 @@ static NSString *FXAPFormatSize(int64_t bytes)
             if (ok)
             {
                 weakSelf.passwordField.text = @"";
-            }
-        }];
-    }];
-}
-
-- (void)registerTapped
-{
-    if (self.requestInFlight) { return; }
-
-    NSString *username = [self trimmed:self.usernameField.text];
-    NSString *password = self.passwordField.text ?: @"";
-    NSString *email = [self trimmed:self.emailField.text];
-    NSString *referral = [self trimmed:self.referralField.text];
-
-    if (username.length == 0)
-    {
-        [self setHint:self.loginHintLabel text:@"请输入用户名" color:FXAPWarningColor()];
-        return;
-    }
-    if (password.length < 6)
-    {
-        [self setHint:self.loginHintLabel text:@"密码至少 6 位" color:FXAPWarningColor()];
-        return;
-    }
-    if (email.length == 0)
-    {
-        [self setHint:self.loginHintLabel text:@"请输入邮箱" color:FXAPWarningColor()];
-        return;
-    }
-
-    [self.view endEditing:YES];
-    [self setBusy:YES];
-    [self setHint:self.loginHintLabel text:@"正在创建账号…" color:FXAPTextSecondaryColor()];
-
-    NSString *referralOrNil = referral.length > 0 ? referral : nil;
-    __weak typeof(self) weakSelf = self;
-    [[FXLicense shared] registerWithUsername:username
-                                    password:password
-                                       email:email
-                                    referral:referralOrNil
-                                  completion:^(BOOL ok, NSString *message) {
-        [weakSelf onMain:^{
-            [weakSelf finishRequest:weakSelf.loginHintLabel
-                                ok:ok
-                           message:message
-                          fallback:(ok ? @"注册成功，请登录" : @"注册失败，请稍后重试")];
-            if (ok)
-            {
-                weakSelf.passwordField.text = @"";
-                [weakSelf showAlertWithTitle:@"注册成功" message:@"注册成功，请登录。"];
             }
         }];
     }];

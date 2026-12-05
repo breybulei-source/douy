@@ -952,39 +952,6 @@ static NSData *FXSignWithDeviceKey(SecKeyRef key, NSData *data)
 
 // ---------------------------------------------------------------- 账号
 
-- (void)registerWithUsername:(NSString *)username
-                    password:(NSString *)password
-                       email:(NSString *)email
-                    referral:(NSString *)referral
-                  completion:(void (^)(BOOL, NSString *))completion
-{
-    NSMutableDictionary *body = [@{
-        @"username" : username ?: @"",
-        @"password" : password ?: @"",
-        @"confirm_password" : password ?: @"",
-        @"email" : email ?: @"",
-    } mutableCopy];
-    if (referral.length > 0)
-    {
-        body[@"referral_code"] = referral;
-    }
-
-    [self performPath:@"/api/register" method:@"POST" body:body completion:^(NSDictionary *json, NSString *error) {
-        if (json == nil)
-        {
-            if (completion)
-            {
-                completion(NO, error ?: @"网络请求失败，请稍后重试");
-            }
-            return;
-        }
-        if (completion)
-        {
-            completion([json[@"success"] boolValue], json[@"message"] ?: @"");
-        }
-    }];
-}
-
 - (void)loginWithUsername:(NSString *)username
                  password:(NSString *)password
                completion:(void (^)(BOOL, NSString *))completion

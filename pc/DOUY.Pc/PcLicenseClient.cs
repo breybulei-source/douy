@@ -80,7 +80,7 @@ internal sealed class PcLicenseClient : IDisposable
         var status = await PostAsync("/api/pc/account/status", new { }, cancellationToken);
         return ReadRequiredString(status, "license_state") switch
         {
-            "active" => true,
+            "active" when HasExpiry(status) => true,
             "activation_required" => false,
             _ => throw new PcLicenseException("授权服务返回了未知状态，请稍后重试。"),
         };
@@ -89,14 +89,15 @@ internal sealed class PcLicenseClient : IDisposable
     public async Task ActivateAsync(string keyCode, CancellationToken cancellationToken)
     {
         var result = await PostAsync("/api/pc/activate", new { key_code = keyCode }, cancellationToken);
-        if (ReadRequiredString(result, "license_state") != "active"
-            || !result.TryGetProperty("expires_ms", out var expires)
-            || !expires.TryGetInt64(out var expiry)
-            || expiry <= 0)
+        if (ReadRequiredString(result, "license_state") != "active" || !HasExpiry(result)
+            || !await CheckStatusAsync(cancellationToken))
         {
             throw new PcLicenseException("授权尚未生效，请重新登录核实。");
         }
     }
+
+    private static bool HasExpiry(JsonElement result) =>
+        result.TryGetProperty("expires_ms", out var expires) && expires.TryGetInt64(out var expiry) && expiry > 0;
 
     private static ECDsaCng OpenDeviceKey()
     {
@@ -124,7 +125,7 @@ internal sealed class PcLicenseClient : IDisposable
         using var request = new HttpRequestMessage(HttpMethod.Post, path) { Content = new ByteArrayContent(bytes) };
         request.Content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
         request.Headers.Add("X-DOUY-IOS-Proof", Protocol);
-        request.Headers.Add("X-DOUY-IOS-Role", "plugin");
+        request.Headers.Add("X-DOUY-IOS-Role", "child");
         request.Headers.Add("X-DOUY-IOS-Key", KeyId);
         request.Headers.Add("X-DOUY-IOS-Time", timestamp);
         request.Headers.Add("X-DOUY-IOS-Nonce", nonce);
