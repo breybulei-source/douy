@@ -1,12 +1,21 @@
 name: build-ios-dylib
 
 'on':
-  workflow_dispatch: {}
+  workflow_dispatch:
+    inputs:
+      host:
+        description: macOS 26 build host
+        required: true
+        default: macos-26
+        type: choice
+        options:
+          - macos-26
+          - macos-26-intel
 
 jobs:
   build:
     name: 编译 DOU-V38.5.dylib (arm64 / iOS 14+)
-    runs-on: macos-15   # macos-14 已于 2026-11-02 退役
+    runs-on: ${{ inputs.host == 'macos-26-intel' && 'macos-26-intel' || 'macos-26' }}
     timeout-minutes: 20
 
     steps:
@@ -34,6 +43,8 @@ jobs:
           bash scripts/verify.sh DOU-V38.5.dylib
           test "$(lipo -archs DOU-V38.5.dylib)" = arm64
           otool -D DOU-V38.5.dylib | grep -Fx "@executable_path/Frameworks/DOU-V38.5.dylib"
+          codesign --verify --strict --verbose=2 DOU-V38.5.dylib
+          codesign -dv DOU-V38.5.dylib 2>&1 | grep -F "Signature=adhoc"
           ls -lh DOU-V38.5.dylib
           shasum -a 256 DOU-V38.5.dylib
 
