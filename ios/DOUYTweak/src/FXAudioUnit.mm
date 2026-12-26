@@ -562,26 +562,6 @@ static void FXWriteMic(AudioUnit unit, AudioBufferList *list, UInt32 frames, con
     }
 }
 
-static OSStatus FXMicNotify(void *refCon,
-                            AudioUnitRenderActionFlags *flags,
-                            const AudioTimeStamp *timeStamp,
-                            UInt32 bus,
-                            UInt32 frames,
-                            AudioBufferList *data)
-{
-    (void)refCon;
-    (void)timeStamp;
-    if (flags == NULL || (*flags & kAudioUnitRenderAction_PostRender) == 0 || bus != 1)
-    {
-        return noErr;
-    }
-    if (data == NULL || frames == 0 || frames > kMaxFrames || FXSafeModeEnabled())
-    {
-        return noErr;
-    }
-    return noErr;
-}
-
 static BOOL FXRemember(AudioUnit unit)
 {
     BOOL fresh = NO;

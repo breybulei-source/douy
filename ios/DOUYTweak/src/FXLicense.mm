@@ -33,16 +33,6 @@ static NSString *const kFXKeyId = @"ec-p256-1";
 // 测试便利：可在运行时用 NSUserDefaults 覆盖服务端公钥，避免每次换钥都重编 iOS。
 //   defaults write <宿主BundleId> FXLicenseServerPublicKey "MFkw...=="
 // 生产建议留空、只用上面编译期常量（防止被本机改钥绕过）。
-static NSString *FXCurrentServerPublicKey(void)
-{
-    NSString *override = [[NSUserDefaults standardUserDefaults] stringForKey:@"FXLicenseServerPublicKey"];
-    if ([override isKindOfClass:[NSString class]] && override.length > 32)
-    {
-        return override;
-    }
-    return kFXServerPublicKeyECDSA;
-}
-
 // V21：同时接受多把服务端公钥。不同部署环境的签名密钥可能不同，
 // 以服务端 `php bin/douyctl.php key:show` 打印的为准；任一匹配即通过。
 static NSArray<NSString *> *FXServerPublicKeyCandidates(void)

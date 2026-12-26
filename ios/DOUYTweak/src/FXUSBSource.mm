@@ -26,40 +26,6 @@ enum
     FXFrameMeta = 0x12,
 };
 
-static BOOL FXReadExact(int fd, void *buffer, size_t length, int timeoutMs)
-{
-    uint8_t *cursor = (uint8_t *)buffer;
-    size_t remaining = length;
-    const int64_t deadline = (int64_t)(CFAbsoluteTimeGetCurrent() * 1000.0) + timeoutMs;
-
-    while (remaining > 0)
-    {
-        struct pollfd pfd = { fd, POLLIN, 0 };
-        int64_t left = deadline - (int64_t)(CFAbsoluteTimeGetCurrent() * 1000.0);
-        if (left <= 0)
-        {
-            return NO;
-        }
-
-        int ready = poll(&pfd, 1, (int)left);
-        if (ready <= 0)
-        {
-            return NO;
-        }
-
-        ssize_t n = recv(fd, cursor, remaining, 0);
-        if (n <= 0)
-        {
-            return NO;
-        }
-
-        cursor += n;
-        remaining -= (size_t)n;
-    }
-
-    return YES;
-}
-
 static uint32_t FXReadU32(const uint8_t *p) { return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24); }
 static uint16_t FXReadU16(const uint8_t *p) { return (uint16_t)(p[0] | (p[1] << 8)); }
 static int64_t FXReadI64(const uint8_t *p) { return (int64_t)((uint64_t)FXReadU32(p) | ((uint64_t)FXReadU32(p + 4) << 32)); }

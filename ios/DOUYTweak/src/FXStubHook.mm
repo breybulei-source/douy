@@ -20,7 +20,6 @@
 #import <mach-o/getsect.h>
 #import <mach/vm_map.h>
 #import <mach/vm_region.h>
-#import <libkern/OSCacheControl.h>
 #include <mach/mach.h>
 #include <dlfcn.h>
 #include <string.h>
@@ -42,28 +41,6 @@ static void FXRestoreDataReadOnly(void *addr, size_t len)
     vm_address_t page = (vm_address_t)addr & ~(vm_address_t)(vm_page_size - 1);
     size_t span = ((vm_address_t)addr + len) - page;
     vm_protect(mach_task_self(), page, span, false, VM_PROT_READ);
-}
-
-/// vm_protect 改权限，失败返回 NO
-static BOOL FXMakeWritable(void *addr, size_t len)
-{
-    vm_address_t page = (vm_address_t)addr & ~(vm_address_t)(vm_page_size - 1);
-    size_t span = ((vm_address_t)addr + len) - page;
-    // ⚠️ 必须保留 EXEC：只给 RW 会让"改桩窗口"内执行到该页的线程取指失败，
-    //    2026-11-26 08:26 崩溃（AURemoteIO 线程里 DYLD-STUB 处 SIGBUS）就是这个原因。
-    kern_return_t kr = vm_protect(mach_task_self(), page, span, false,
-                                  VM_PROT_READ | VM_PROT_WRITE | VM_PROT_EXECUTE | VM_PROT_COPY);
-    return kr == KERN_SUCCESS;
-}
-
-static BOOL FXMakeExecutable(void *addr, size_t len)
-{
-    vm_address_t page = (vm_address_t)addr & ~(vm_address_t)(vm_page_size - 1);
-    size_t span = ((vm_address_t)addr + len) - page;
-    kern_return_t kr = vm_protect(mach_task_self(), page, span, false,
-                                  VM_PROT_READ | VM_PROT_EXECUTE);
-    sys_icache_invalidate(addr, len);
-    return kr == KERN_SUCCESS;
 }
 
 /// 地址是否落在已映射区域内（解引用前必须校验）
@@ -146,8 +123,7 @@ static BOOL FXPatchSlot(void *slot, void *replacement, void **originalOut)
 
 FXStubHookResult FXStubHookInstall(const char *name, void *replacement, BOOL dryRun)
 {
-    FXStubHookResult r;
-    memset(&r, 0, sizeof(r));
+    FXStubHookResult r{};
     r.target = dlsym(RTLD_DEFAULT, name);
     r.replacement = replacement;
     if (r.target == NULL)

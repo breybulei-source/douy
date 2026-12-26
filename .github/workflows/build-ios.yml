@@ -20,7 +20,7 @@ jobs:
 
     steps:
       - name: 检出代码
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: 打印工具链
         run: |
@@ -50,14 +50,14 @@ jobs:
 
       - name: 归档编译日志（失败时也保留）
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: build-log
           path: ios/DOUYTweak/build.log
           if-no-files-found: ignore
 
       - name: 上传 dylib
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: DOU-V38.5.dylib
           path: ios/DOUYTweak/DOU-V38.5.dylib
