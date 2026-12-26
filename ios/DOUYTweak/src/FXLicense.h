@@ -32,11 +32,7 @@ typedef NS_ENUM(NSInteger, FXLicenseState) {
 /// 生成/读取设备身份，若有本地会话则立刻刷新一次
 - (void)bootstrap;
 
-/// 每 60 秒续租一次（服务端租约 90 秒）
-- (void)startAutoRefresh;
-- (void)stopAutoRefresh;
-
-/// 立刻刷新 account/status
+/// 登录时或未授权时手动核验。已通过的会话只读取内存结果。
 - (void)refreshNowWithCompletion:(void (^__nullable)(BOOL ok, NSString *message))completion;
 
 @property (atomic, readonly) FXLicenseState state;
@@ -47,7 +43,7 @@ typedef NS_ENUM(NSInteger, FXLicenseState) {
 @property (atomic, readonly) BOOL loggedIn;
 @property (atomic, readonly, copy) NSArray<NSDictionary *> *cards;
 
-/// 是否放行"替换"功能
+/// 同一进程内凭本次在线核验结果放行。退出、换号或重新启动时失效。
 - (BOOL)isAuthorized;
 
 /// 账号

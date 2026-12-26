@@ -446,10 +446,9 @@ static const CGFloat kFXPanelWidth = 300.0;
 
     if (mode != FXSourceModeRealCamera && ![[FXLicense shared] isAuthorized])
     {
-        [store setStatus:@"授权已失效，正在重新验证…"];
-        [[FXLicense shared] refreshNowWithCompletion:nil];
+        [store setStatus:@"请在「账号与卡包」登录、激活或手动刷新"];
         UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"未授权"
-                                                                       message:@"请先在「账号与卡包」里登录并激活卡密。"
+                                                                       message:@"请先登录并激活卡密。若联网验证失败，请在「账号与卡包」中点「刷新卡包」重试。"
                                                                 preferredStyle:UIAlertControllerStyleAlert];
         [alert addAction:[UIAlertAction actionWithTitle:@"知道了" style:UIAlertActionStyleDefault handler:nil]];
         [self.window.rootViewController presentViewController:alert animated:YES completion:nil];

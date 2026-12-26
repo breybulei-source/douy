@@ -381,8 +381,11 @@ static NSData *FXSignWithDeviceKey(SecKeyRef key, NSData *data)
     NSString *_serverKeySource;
     NSString *_publicKeyBase64;
     NSString *_sessionToken;
-    NSTimer *_refreshTimer;
-    BOOL _busy;
+    // These fields are main-thread only. Media callbacks read atomic state.
+    BOOL _started;
+    BOOL _deviceRegistered;
+    BOOL _checking;
+    NSUInteger _generation;
     NSURLSession *_session;
 }
 
@@ -401,7 +404,7 @@ static NSData *FXSignWithDeviceKey(SecKeyRef key, NSData *data)
     if ((self = [super init]))
     {
         _state = FXLicenseStateUnknown;
-        _statusText = @"正在联网验证授权…";
+        _statusText = @"请登录并验证卡密";
         _cards = @[];
         _accountName = @"";
         _deviceIdentifier = @"";
@@ -413,7 +416,6 @@ static NSData *FXSignWithDeviceKey(SecKeyRef key, NSData *data)
 
 - (void)dealloc
 {
-    [_refreshTimer invalidate];
     if (_deviceKey)
     {
         CFRelease(_deviceKey);
@@ -479,22 +481,38 @@ static NSData *FXSignWithDeviceKey(SecKeyRef key, NSData *data)
 
 - (void)bootstrap
 {
-    if (![self ensureDeviceKey])
+    if (![NSThread isMainThread])
     {
-        self.state = FXLicenseStateError;
+        dispatch_async(dispatch_get_main_queue(), ^{ [self bootstrap]; });
         return;
     }
+    if (_started) return;
+    _started = YES;
+    // Only recover the login token. Cached license data never unlocks a new process.
+    [self restoreSession];
+    if (self.loggedIn) [self refreshNowWithCompletion:nil];
+    else [self notify];
+}
 
-    // 设备首次上报（服务端按 device_id 建表；重复上报是幂等的）
-    [self registerDeviceWithCompletion:^(BOOL ok, NSString *message) {
-        if (!ok)
-        {
-            NSLog(@"[DOUY] 设备登记失败: %@", message);
-        }
-        [self restoreSession];
-        [self refreshNowWithCompletion:nil];
-        [self startAutoRefresh];
-    }];
+- (void)clearLocalSession
+{
+    self.state = FXLicenseStateNone;
+    self.loggedIn = NO;
+    _generation++;
+    _checking = NO;
+    _sessionToken = nil;
+    FXKeychainSet(kFXDefaultsSession, nil);
+    self.licenseExpiryMs = 0;
+    self.accountName = @"";
+    self.cards = @[];
+    NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
+    [defaults removeObjectForKey:kFXDefaultsAccount];
+    [defaults removeObjectForKey:kFXDefaultsLicensePayload];
+    [defaults removeObjectForKey:kFXDefaultsLicenseSig];
+    [defaults removeObjectForKey:kFXDefaultsLicenseExpiry];
+    [defaults removeObjectForKey:kFXDefaultsLicenseMasked];
+    self.statusText = @"已退出，请登录";
+    [self notify];
 }
 
 - (void)restoreSession
@@ -515,6 +533,9 @@ static NSData *FXSignWithDeviceKey(SecKeyRef key, NSData *data)
 
 - (void)registerDeviceWithCompletion:(void (^)(BOOL, NSString *))completion
 {
+    if (_deviceRegistered) { completion(YES, @""); return; }
+    if (![self ensureDeviceKey]) { completion(NO, @"无法读取本机安全身份"); return; }
+    NSUInteger generation = _generation;
     NSDictionary *body = @{
         @"device_id" : self.deviceIdentifier ?: @"",
         @"key_id" : kFXKeyId,
@@ -523,17 +544,19 @@ static NSData *FXSignWithDeviceKey(SecKeyRef key, NSData *data)
         @"ios_version" : [[UIDevice currentDevice] systemVersion] ?: @"14.0",
         @"bundle_id" : [[NSBundle mainBundle] bundleIdentifier] ?: @"",
         @"model" : @"",
+        @"module_text_sha256" : FXModuleTextSHA256() ?: @"",
     };
     [self performPath:@"/api/ios/plugin/device/register" method:@"POST" body:body completion:^(NSDictionary *json, NSString *error) {
         if (json == nil)
         {
             if (completion)
             {
-                completion(NO, error ?: @"网络请求未确认，稍后自动重试");
+                completion(NO, error ?: @"网络请求未确认，请检查网络后手动重试");
             }
             return;
         }
         BOOL ok = [json[@"success"] boolValue];
+        if (ok && self->_generation == generation) self->_deviceRegistered = YES;
         if (completion)
         {
             completion(ok, json[@"message"] ?: @"");
@@ -635,12 +658,14 @@ static NSData *FXSignWithDeviceKey(SecKeyRef key, NSData *data)
 
         if (error != nil)
         {
-            message = @"网络请求未确认，稍后自动重试";
+            message = @"网络请求未确认，请检查网络后手动重试";
         }
         else if (data.length > 0)
         {
             id parsed = [NSJSONSerialization JSONObjectWithData:data options:0 error:NULL];
-            if ([parsed isKindOfClass:[NSDictionary class]])
+            if ([parsed isKindOfClass:[NSDictionary class]] &&
+                [parsed[@"success"] isKindOfClass:[NSNumber class]] &&
+                (!parsed[@"message"] || [parsed[@"message"] isKindOfClass:[NSString class]]))
             {
                 json = (NSDictionary *)parsed;
             }
@@ -654,15 +679,8 @@ static NSData *FXSignWithDeviceKey(SecKeyRef key, NSData *data)
             message = @"服务器响应无效";
         }
 
-        if (json != nil)
-        {
-            NSString *code = json[@"code"];
-            if ([code isKindOfClass:[NSString class]])
-            {
-                [self handleErrorCode:code message:json[@"message"]];
-            }
-        }
-
+        // Account transitions belong to the matching login flow on the main queue.
+        // A wallet/update error or a late response must never sign out an active stream.
         if (completion)
         {
             dispatch_async(dispatch_get_main_queue(), ^{
@@ -673,30 +691,25 @@ static NSData *FXSignWithDeviceKey(SecKeyRef key, NSData *data)
     [task resume];
 }
 
-- (void)handleErrorCode:(NSString *)code message:(NSString *)message
+- (void)accountError:(NSDictionary *)json message:(NSString *)message
 {
-    if ([code isEqualToString:@"IOS_LOGIN_REQUIRED"] || [code isEqualToString:@"ACCOUNT_DISABLED"])
+    if ([self isAuthorized])
     {
-        _sessionToken = nil;
-        FXKeychainSet(kFXDefaultsSession, nil);
-        self.loggedIn = NO;
-        self.state = FXLicenseStateNone;
-        self.statusText = @"已退出，请登录";
+        // A failed manual card operation cannot revoke an already admitted stream.
+        self.statusText = @"授权有效";
         [self notify];
+        return;
     }
-    else if ([code isEqualToString:@"IOS_MODULE_CHANGED"])
+    NSString *code = json[@"code"];
+    if ([code isKindOfClass:[NSString class]] &&
+        ([code isEqualToString:@"IOS_LOGIN_REQUIRED"] || [code isEqualToString:@"ACCOUNT_DISABLED"]))
     {
-        self.state = FXLicenseStateError;
-        self.statusText = @"插件运行代码发生变化，请重新安装官方版本";
-        [self notify];
+        [self clearLocalSession];
+        return;
     }
-    else if ([code isEqualToString:@"IOS_LOCAL_IDENTITY_INVALID"]
-             || [code isEqualToString:@"LICENSE_BOUND_TO_OTHER_DEVICE"]
-             || [code isEqualToString:@"IOS_LEASE_REJECTED"])
-    {
-        self.statusText = message.length > 0 ? message : @"授权签名或绑定验证失败";
-        [self notify];
-    }
+    self.state = FXLicenseStateError;
+    self.statusText = message.length ? message : @"授权未确认，请检查网络后重试";
+    [self notify];
 }
 
 // ---------------------------------------------------------------- 服务端签名验签
@@ -773,15 +786,9 @@ static NSData *FXSignWithDeviceKey(SecKeyRef key, NSData *data)
 
 - (BOOL)isAuthorized
 {
-    if (!self.loggedIn || self.state != FXLicenseStateActive)
-    {
-        return NO;
-    }
-    if (self.licenseExpiryMs > 0 && self.licenseExpiryMs <= FXNowMs())
-    {
-        return NO;
-    }
-    return YES;
+    // Validity is checked once when the signed entitlement arrives. The displayed
+    // expiry must not interrupt media or trigger network calls during this run.
+    return self.loggedIn && self.state == FXLicenseStateActive;
 }
 
 - (void)notify
@@ -791,23 +798,13 @@ static NSData *FXSignWithDeviceKey(SecKeyRef key, NSData *data)
     });
 }
 
-- (void)applyStatusResponse:(NSDictionary *)json
+- (BOOL)applyStatusResponse:(NSDictionary *)json
 {
-    NSString *code = json[@"code"];
-    if ([code isEqualToString:@"IOS_LOGIN_REQUIRED"])
+    if (![json[@"success"] boolValue] || !self.loggedIn || !_sessionToken.length) return NO;
+    NSDictionary *account = [json[@"account"] isKindOfClass:[NSDictionary class]] ? json[@"account"] : nil;
+    if ([account[@"username"] isKindOfClass:[NSString class]])
     {
-        _sessionToken = nil;
-        FXKeychainSet(kFXDefaultsSession, nil);
-        self.loggedIn = NO;
-        self.state = FXLicenseStateNone;
-        self.statusText = @"已退出，请登录";
-        [self notify];
-        return;
-    }
-
-    if (json[@"account"][@"username"] != nil)
-    {
-        self.accountName = [json[@"account"][@"username"] description];
+        self.accountName = account[@"username"];
         [[NSUserDefaults standardUserDefaults] setObject:self.accountName forKey:kFXDefaultsAccount];
     }
 
@@ -818,24 +815,39 @@ static NSData *FXSignWithDeviceKey(SecKeyRef key, NSData *data)
     }
 
     NSDictionary *license = json[@"license"];
-    if ([license isKindOfClass:[NSDictionary class]] && license[@"payload"] != nil)
+    if ([license isKindOfClass:[NSDictionary class]])
     {
-        NSString *payload = [license[@"payload"] description];
-        NSString *signature = [license[@"signature"] description];
-        BOOL valid = [self verifyServerSignature:signature forPayload:payload];
-
-        if (!valid)
+        NSString *payload = license[@"payload"];
+        NSString *signature = license[@"signature"];
+        BOOL valid = [payload isKindOfClass:[NSString class]] && [signature isKindOfClass:[NSString class]]
+            && [self verifyServerSignature:signature forPayload:payload];
+        NSData *bytes = valid ? [[NSData alloc] initWithBase64EncodedString:payload options:0] : nil;
+        id value = bytes ? [NSJSONSerialization JSONObjectWithData:bytes options:0 error:NULL] : nil;
+        NSDictionary *claims = [value isKindOfClass:[NSDictionary class]] ? value : nil;
+        int64_t expiry = [claims[@"exp_ms"] isKindOfClass:[NSNumber class]] ? [claims[@"exp_ms"] longLongValue] : 0;
+        if (!valid || expiry <= 0 || ![claims[@"device_id"] isEqual:self.deviceIdentifier] ||
+            ![license[@"expires_ms"] isKindOfClass:[NSNumber class]] || expiry != [license[@"expires_ms"] longLongValue] ||
+            (account[@"id"] && ![claims[@"user_id"] isEqual:account[@"id"]]))
         {
-            self.state = FXLicenseStateError;
-            self.statusText = @"授权签名或绑定验证失败";
-            [self notify];
-            return;
+            [self accountError:nil message:@"授权签名或绑定验证失败"];
+            return NO;
         }
 
-        int64_t expiry = [license[@"expires_ms"] longLongValue];
+        if (expiry <= FXNowMs())
+        {
+            if (![self isAuthorized])
+            {
+                self.licenseExpiryMs = expiry;
+                self.state = FXLicenseStateExpired;
+                self.statusText = @"已到期，请激活卡密";
+                [self notify];
+            }
+            else [self accountError:nil message:@"卡密已过期"];
+            return NO;
+        }
         self.licenseExpiryMs = expiry;
-        self.state = expiry > FXNowMs() ? FXLicenseStateActive : FXLicenseStateExpired;
-        self.statusText = expiry > FXNowMs() ? @"授权有效" : @"已到期";
+        self.state = FXLicenseStateActive;
+        self.statusText = @"授权有效";
 
         NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
         [defaults setObject:payload forKey:kFXDefaultsLicensePayload];
@@ -847,14 +859,14 @@ static NSData *FXSignWithDeviceKey(SecKeyRef key, NSData *data)
         }
         [defaults synchronize];
 
-        if ([json[@"license_switched"] boolValue] == YES)
+        if ([json[@"license_switched"] isEqual:@YES])
         {
             self.statusText = @"已自动续用备用卡，授权到期时间已更新";
         }
     }
     else
     {
-        NSString *state = json[@"license_state"];
+        NSString *state = [json[@"license_state"] isKindOfClass:[NSString class]] ? json[@"license_state"] : nil;
         if ([state isEqualToString:@"standby"])
         {
             self.state = FXLicenseStateStandby;
@@ -872,82 +884,56 @@ static NSData *FXSignWithDeviceKey(SecKeyRef key, NSData *data)
         }
     }
 
-    NSString *message = json[@"message"];
-    if ([message isKindOfClass:[NSString class]] && message.length > 0)
-    {
-        self.statusText = message;
-    }
     [self notify];
+    return [self isAuthorized];
 }
 
-// ---------------------------------------------------------------- 刷新 / 定时
+// ------------------------ 登录确认或未授权时手动重试
 
 - (void)refreshNowWithCompletion:(void (^)(BOOL, NSString *))completion
 {
-    if (_sessionToken.length == 0)
+    if ([self isAuthorized])
     {
-        if (completion)
-        {
-            completion(NO, @"已退出，请登录");
-        }
+        if (completion) completion(YES, @"本次登录已验证");
         return;
     }
-
-    NSString *session = [_sessionToken copy];
-    NSString *moduleHash = FXModuleTextSHA256();
-    NSMutableDictionary *body = [@{ @"device_id" : self.deviceIdentifier ?: @"" } mutableCopy];
-    if (moduleHash.length > 0)
+    if (!_sessionToken.length || !self.loggedIn || _checking)
     {
-        body[@"module_text_sha256"] = moduleHash;
+        if (completion) completion(NO, _checking ? @"正在核实授权，请稍候" : @"请先登录");
+        return;
     }
-
-    [self performPath:@"/api/ios/plugin/account/status" method:@"POST" body:body completion:^(NSDictionary *json, NSString *error) {
-        if (![self->_sessionToken isEqualToString:session])
+    _checking = YES;
+    NSUInteger generation = _generation;
+    self.statusText = @"正在核实卡密授权…";
+    [self notify];
+    [self registerDeviceWithCompletion:^(BOOL ok, NSString *message) {
+        if (self->_generation != generation)
         {
             if (completion) completion(NO, @"登录状态已变更");
             return;
         }
-        if (json == nil)
+        if (!ok)
         {
-            if (self.state == FXLicenseStateUnknown)
-            {
-                self.state = FXLicenseStateError;
-                self.statusText = error ?: @"网络请求未确认，稍后自动重试";
-                [self notify];
-            }
-            if (completion)
-            {
-                completion(NO, error ?: @"");
-            }
+            self->_checking = NO;
+            [self accountError:nil message:message];
+            if (completion) completion(NO, self.statusText);
             return;
         }
-        [self applyStatusResponse:json];
-        if (completion)
-        {
-            completion([json[@"success"] boolValue], json[@"message"] ?: @"");
-        }
-    }];
-}
-
-- (void)startAutoRefresh
-{
-    if (_refreshTimer != nil)
-    {
-        return;
-    }
-    dispatch_async(dispatch_get_main_queue(), ^{
-        self->_refreshTimer = [NSTimer scheduledTimerWithTimeInterval:60.0
-                                                              repeats:YES
-                                                                block:^(NSTimer *timer) {
-            [self refreshNowWithCompletion:nil];
+        NSDictionary *body = @{@"device_id":self.deviceIdentifier ?: @"",
+                               @"module_text_sha256":FXModuleTextSHA256() ?: @""};
+        [self performPath:@"/api/ios/plugin/account/status" method:@"POST" body:body
+               completion:^(NSDictionary *json, NSString *error) {
+            if (self->_generation != generation)
+            {
+                if (completion) completion(NO, @"登录状态已变更");
+                return;
+            }
+            self->_checking = NO;
+            if ([json[@"success"] boolValue]) [self applyStatusResponse:json];
+            else [self accountError:json message:error];
+            if (completion) completion([self isAuthorized], self.statusText);
         }];
-    });
-}
-
-- (void)stopAutoRefresh
-{
-    [_refreshTimer invalidate];
-    _refreshTimer = nil;
+    }];
 }
 
 // ---------------------------------------------------------------- 账号
@@ -956,12 +942,39 @@ static NSData *FXSignWithDeviceKey(SecKeyRef key, NSData *data)
                  password:(NSString *)password
                completion:(void (^)(BOOL, NSString *))completion
 {
+    _started = YES;
+    [self clearLocalSession];
+    NSUInteger generation = _generation;
     self.statusText = @"正在登录…";
     [self notify];
+    [self registerDeviceWithCompletion:^(BOOL ok, NSString *message) {
+        if (self->_generation != generation)
+        {
+            if (completion) completion(NO, @"登录状态已变更");
+            return;
+        }
+        if (!ok)
+        {
+            [self accountError:nil message:message];
+            if (completion) completion(NO, self.statusText);
+            return;
+        }
+        [self requestLogin:username password:password completion:completion];
+    }];
+}
 
+- (void)requestLogin:(NSString *)username password:(NSString *)password
+          completion:(void (^)(BOOL, NSString *))completion
+{
+    NSUInteger generation = _generation;
     [self performPath:@"/api/ios/plugin/login" method:@"POST"
                  body:@{ @"username" : username ?: @"", @"password" : password ?: @"" }
            completion:^(NSDictionary *json, NSString *error) {
+        if (self->_generation != generation)
+        {
+            if (completion) completion(NO, @"登录状态已变更");
+            return;
+        }
         if (json == nil || ![json[@"success"] boolValue])
         {
             NSString *message = json[@"message"] ?: error ?: @"登录响应无效";
@@ -1006,6 +1019,11 @@ static NSData *FXSignWithDeviceKey(SecKeyRef key, NSData *data)
 
         [self performPath:@"/api/ios/plugin/login_session" method:@"POST" body:body
                completion:^(NSDictionary *json2, NSString *error2) {
+            if (self->_generation != generation)
+            {
+                if (completion) completion(NO, @"登录状态已变更");
+                return;
+            }
             if (json2 == nil || ![json2[@"success"] boolValue])
             {
                 NSString *message = json2[@"message"] ?: error2 ?: @"登录响应无效";
@@ -1020,52 +1038,32 @@ static NSData *FXSignWithDeviceKey(SecKeyRef key, NSData *data)
             }
 
             NSString *token = json2[@"session_token"];
-            if ([token isKindOfClass:[NSString class]] && token.length > 0)
+            if (![token isKindOfClass:[NSString class]] || token.length == 0)
             {
-                self->_sessionToken = token;
-                FXKeychainSet(kFXDefaultsSession, [token dataUsingEncoding:NSUTF8StringEncoding]);
-                self.loggedIn = YES;
+                [self accountError:nil message:@"登录响应缺少会话，请重新登录"];
+                if (completion) completion(NO, self.statusText);
+                return;
             }
-
-            self.accountName = json2[@"account"][@"username"] ?: (username ?: @"");
+            self->_sessionToken = token;
+            FXKeychainSet(kFXDefaultsSession, [token dataUsingEncoding:NSUTF8StringEncoding]);
+            self.loggedIn = YES;
+            NSDictionary *account = [json2[@"account"] isKindOfClass:[NSDictionary class]] ? json2[@"account"] : nil;
+            self.accountName = [account[@"username"] isKindOfClass:[NSString class]] ? account[@"username"] : (username ?: @"");
             [[NSUserDefaults standardUserDefaults] setObject:self.accountName forKey:kFXDefaultsAccount];
 
-            self.statusText = @"账号已登录，正在验证卡密授权…";
-            [self notify];
-            [self refreshNowWithCompletion:nil];
-            [self startAutoRefresh];
-
-            if (completion)
-            {
-                completion(YES, @"登录成功");
-            }
+            // login_session authenticates credentials only. Wait for the signed card status.
+            [self refreshNowWithCompletion:completion];
         }];
     }];
 }
 
 - (void)logoutWithCompletion:(void (^)(BOOL, NSString *))completion
 {
-    [self performPath:@"/api/ios/plugin/logout" method:@"POST" body:@{} completion:^(NSDictionary *json, NSString *error) {
-        self->_sessionToken = nil;
-        FXKeychainSet(kFXDefaultsSession, nil);
-        self.loggedIn = NO;
-        self.state = FXLicenseStateNone;
-        self.statusText = @"已退出，请登录";
-
-        NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
-        [defaults removeObjectForKey:kFXDefaultsLicensePayload];
-        [defaults removeObjectForKey:kFXDefaultsLicenseSig];
-        [defaults removeObjectForKey:kFXDefaultsLicenseExpiry];
-        [defaults synchronize];
-
-        [self stopAutoRefresh];
-        [self notify];
-
-        if (completion)
-        {
-            completion(json != nil, json[@"message"] ?: (error ?: @""));
-        }
-    }];
+    // Build the request with the previous token, then stop locally even when offline.
+    if (_sessionToken.length)
+        [self performPath:@"/api/ios/plugin/logout" method:@"POST" body:@{} completion:nil];
+    [self clearLocalSession];
+    if (completion) completion(YES, @"已退出登录");
 }
 
 // ---------------------------------------------------------------- 卡密
@@ -1081,6 +1079,13 @@ static NSData *FXSignWithDeviceKey(SecKeyRef key, NSData *data)
         return;
     }
 
+    if (!self.loggedIn || !_sessionToken.length || _checking)
+    {
+        if (completion) completion(NO, _checking ? @"正在核实授权，请稍候" : @"请先登录");
+        return;
+    }
+    NSUInteger generation = _generation;
+    _checking = YES;
     self.statusText = @"正在激活卡密并绑定本机…";
     [self notify];
 
@@ -1090,44 +1095,33 @@ static NSData *FXSignWithDeviceKey(SecKeyRef key, NSData *data)
     };
 
     [self performPath:@"/api/ios/plugin/activate" method:@"POST" body:body completion:^(NSDictionary *json, NSString *error) {
-        if (json == nil)
+        if (self->_generation != generation)
         {
-            self.statusText = error ?: @"网络请求未确认，请重试；不要重复激活或购买";
-            [self notify];
-            if (completion)
-            {
-                completion(NO, self.statusText);
-            }
+            if (completion) completion(NO, @"登录状态已变更");
             return;
         }
-
+        self->_checking = NO;
         if (![json[@"success"] boolValue])
         {
-            NSString *message = json[@"message"] ?: @"激活失败";
-            self.statusText = message;
-            [self notify];
-            if (completion)
-            {
-                completion(NO, message);
-            }
+            NSString *message = error ?: @"网络请求未确认，请重试，勿重复激活";
+            [self accountError:json message:message];
+            if (completion) completion(NO, message);
             return;
         }
-
-        [self applyStatusResponse:json];
-
-        // 激活响应里就带 license/cards；若没有则刷新一次
-        if (json[@"license"] == nil)
+        if (![json[@"license"] isKindOfClass:[NSDictionary class]])
         {
-            [self refreshNowWithCompletion:nil];
+            if ([self isAuthorized])
+            {
+                self.statusText = @"卡密已提交，重新登录时更新授权";
+                [self notify];
+                if (completion) completion(YES, self.statusText);
+            }
+            else [self refreshNowWithCompletion:completion];
+            return;
         }
-
-        self.statusText = @"卡密已激活并绑定本机，正在核实授权";
-        [self notify];
-
-        if (completion)
-        {
-            completion(YES, self.statusText);
-        }
+        BOOL accepted = [self applyStatusResponse:json];
+        if (completion) completion(accepted, !accepted && [self isAuthorized]
+            ? @"新卡密未通过核验，本次登录仍有效" : self.statusText);
     }];
 }
 
@@ -1142,12 +1136,23 @@ static NSData *FXSignWithDeviceKey(SecKeyRef key, NSData *data)
         return;
     }
 
+    if (!self.loggedIn || !_sessionToken.length)
+    {
+        if (completion) completion(NO, @"请先登录");
+        return;
+    }
+    NSUInteger generation = _generation;
     self.statusText = @"正在添加卡密…";
     [self notify];
 
     [self performPath:@"/api/ios/plugin/wallet/add" method:@"POST"
                  body:@{ @"key_code" : keyCode }
            completion:^(NSDictionary *json, NSString *error) {
+        if (self->_generation != generation)
+        {
+            if (completion) completion(NO, @"登录状态已变更");
+            return;
+        }
         if (json == nil)
         {
             if (completion)
@@ -1158,7 +1163,8 @@ static NSData *FXSignWithDeviceKey(SecKeyRef key, NSData *data)
         }
         if ([json[@"success"] boolValue])
         {
-            [self applyStatusResponse:json];
+            // wallet/add returns cards only. Never replace an active login with a partial reply.
+            if ([json[@"cards"] isKindOfClass:[NSArray class]]) self.cards = json[@"cards"];
             self.statusText = json[@"message"] ?: @"新卡已加入卡包";
         }
         else
@@ -1175,19 +1181,14 @@ static NSData *FXSignWithDeviceKey(SecKeyRef key, NSData *data)
 
 - (void)refreshCardsWithCompletion:(void (^)(BOOL, NSString *))completion
 {
-    self.statusText = @"正在刷新卡包…";
-    [self notify];
-    [self refreshNowWithCompletion:^(BOOL ok, NSString *message) {
-        if (ok)
-        {
-            self.statusText = @"卡包已刷新";
-            [self notify];
-        }
-        if (completion)
-        {
-            completion(ok, message);
-        }
-    }];
+    if ([self isAuthorized])
+    {
+        // The shared PHP service has no read-only card endpoint. Do not renew the
+        // lease just to redraw this list. Add/activate also return an updated list.
+        if (completion) completion(YES, @"当前显示本次登录同步的卡包，重新登录可获取最新状态");
+        return;
+    }
+    [self refreshNowWithCompletion:completion];
 }
 
 // ---------------------------------------------------------------- 更新

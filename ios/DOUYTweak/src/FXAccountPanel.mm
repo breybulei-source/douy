@@ -162,6 +162,7 @@ static NSString *FXAPFormatSize(int64_t bytes)
 
 @property (nonatomic, strong) UIStackView *accountSection;
 @property (nonatomic, strong) UILabel *accountLabel;
+@property (nonatomic, strong) UIButton *walletButton;
 @property (nonatomic, strong) UILabel *deviceLabel;
 @property (nonatomic, strong) UILabel *authLabel;
 @property (nonatomic, strong) UILabel *expiryLabel;
@@ -237,31 +238,6 @@ static NSString *FXAPFormatSize(int64_t bytes)
                                                     name:UIKeyboardWillChangeFrameNotification
                                                   object:nil];
     [self.view endEditing:YES];
-}
-
-- (void)viewDidAppear:(BOOL)animated
-{
-    [super viewDidAppear:animated];
-
-    FXLicense *license = [FXLicense shared];
-    if (!license.loggedIn)
-    {
-        return;
-    }
-
-    [self setHint:self.actionHintLabel text:@"正在核实授权…" color:FXAPTextSecondaryColor()];
-    __weak typeof(self) weakSelf = self;
-    [license refreshNowWithCompletion:^(BOOL ok, NSString *message) {
-        [weakSelf onMain:^{
-            if ([message isKindOfClass:[NSString class]] && message.length > 0)
-            {
-                [weakSelf setHint:weakSelf.actionHintLabel
-                             text:message
-                            color:(ok ? FXAPSuccessColor() : FXAPWarningColor())];
-            }
-            [weakSelf reloadUI];
-        }];
-    }];
 }
 
 #pragma mark 界面搭建
@@ -412,7 +388,7 @@ static NSString *FXAPFormatSize(int64_t bytes)
     self.gateBox = box;
 
     UILabel *label = [[UILabel alloc] init];
-    label.text = @"授权已失效，正在重新验证…";
+    label.text = @"请激活卡密或点「刷新卡包」重试";
     label.textColor = FXAPWarningColor();
     label.font = [UIFont systemFontOfSize:12.0];
     label.numberOfLines = 0;
@@ -541,7 +517,8 @@ static NSString *FXAPFormatSize(int64_t bytes)
     [section addArrangedSubview:cards];
 
     UIStackView *utilityRow = [self buttonRow];
-    [utilityRow addArrangedSubview:[self buttonWithTitle:@"刷新卡包" action:@selector(refreshCardsTapped) primary:NO]];
+    self.walletButton = [self buttonWithTitle:@"刷新卡包" action:@selector(refreshCardsTapped) primary:NO];
+    [utilityRow addArrangedSubview:self.walletButton];
     [utilityRow addArrangedSubview:[self buttonWithTitle:@"退出登录" action:@selector(logoutTapped) primary:NO]];
     [section addArrangedSubview:utilityRow];
 
@@ -683,9 +660,10 @@ static NSString *FXAPFormatSize(int64_t bytes)
     self.accountSection.hidden = !loggedIn;
 
     BOOL authorized = [license isAuthorized];
+    [self.walletButton setTitle:(authorized ? @"卡包同步说明" : @"刷新卡包") forState:UIControlStateNormal];
     if (loggedIn && !authorized)
     {
-        NSString *gate = (license.state == FXLicenseStateError) ? @"授权凭证格式无效" : @"授权已失效，正在重新验证…";
+        NSString *gate = (license.state == FXLicenseStateUnknown) ? @"正在核实授权…" : @"请激活卡密或点「刷新卡包」重试";
         self.gateLabel.text = gate;
         self.gateBox.hidden = NO;
     }
