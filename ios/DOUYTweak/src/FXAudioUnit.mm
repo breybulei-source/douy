@@ -29,11 +29,6 @@ static volatile int gAnnounced = 0;
 static volatile int gLoggedLookup = 0;
 static __thread int gStartDepth = 0;
 
-static BOOL FXSafeModeEnabled(void)
-{
-    return [[NSUserDefaults standardUserDefaults] boolForKey:@"FXSafeMode"];
-}
-
 static int64_t FXNowMs(void)
 {
     return (int64_t)(clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1000000ULL);
