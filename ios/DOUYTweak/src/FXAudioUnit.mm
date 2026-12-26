@@ -730,12 +730,15 @@ static void FXWrapCallback(AudioUnit unit, AudioUnitPropertyID prop, AudioUnitSc
     {
         return;
     }
-    if (current.inputProc == FXPullInput)
+    // The iOS 26 SDK can mark AURenderCallback nonblocking. Compare using
+    // the same callback type that FXRememberPull already stores.
+    const FXInputProc currentProc = current.inputProc;
+    if (currentProc == FXPullInput)
     {
         return;
     }
 
-    FXPullSlot *slot = FXRememberPull(unit, current.inputProc, current.inputProcRefCon);
+    FXPullSlot *slot = FXRememberPull(unit, currentProc, current.inputProcRefCon);
     if (slot == NULL)
     {
         return;
@@ -761,9 +764,10 @@ static OSStatus FXSetPropertyHook(AudioUnit unit,
     {
         AURenderCallbackStruct incoming;
         memcpy(&incoming, data, sizeof(incoming));
-        if (incoming.inputProc != NULL && incoming.inputProc != FXPullInput)
+        const FXInputProc incomingProc = incoming.inputProc;
+        if (incomingProc != NULL && incomingProc != FXPullInput)
         {
-            FXPullSlot *slot = FXRememberPull(unit, incoming.inputProc, incoming.inputProcRefCon);
+            FXPullSlot *slot = FXRememberPull(unit, incomingProc, incoming.inputProcRefCon);
             if (slot != NULL)
             {
                 AURenderCallbackStruct ours;
